@@ -4,6 +4,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -17,13 +18,17 @@ import com.wordeditor.app.data.SettingsRepository
 import com.wordeditor.app.data.TextStyleState
 import com.wordeditor.app.engine.BitmapDecoder
 import com.wordeditor.app.engine.LayoutEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
 
 class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -36,12 +41,40 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     var bgBitmap by mutableStateOf<Bitmap?>(null)
         private set
 
+    // ---------- 背景图导入状态（进度条 / 错误反馈） ----------
+
+    /** 是否正在导入（复制 + 解码）背景图 */
+    var bgLoading by mutableStateOf(false)
+        private set
+
+    /** 导入总进度 0..1（复制阶段 0..70%，解码阶段 70..100%） */
+    var bgProgress by mutableFloatStateOf(0f)
+        private set
+
+    /** 当前阶段文案（"正在复制图片…" / "正在解码图片…"） */
+    var bgStage by mutableStateOf("")
+        private set
+
+    /** 导入失败原因；无错误时为 null */
+    var bgError by mutableStateOf<String?>(null)
+        private set
+
+    /** 统一管理背景解码/导入任务：新任务启动前取消旧任务，避免并发竞态 */
+    private var bgJob: Job? = null
+
+    /** 已提交/已解码的背景 URI，用于避免 DataStore 自动保存回流时重复解码 */
+    private var lastDecodedUri: String? = null
+
     init {
-        // 加载持久化状态（B-7）
+        // 加载持久化状态（B-7）；仅在 URI 发生变化时才解码，
+        // 避免每次自动保存回流（400ms 防抖）都重复解码整张背景图
         viewModelScope.launch {
             repo.docState.collect { loaded ->
                 _doc.value = loaded
-                decodeBackground(loaded.background.uri)
+                if (loaded.background.uri != lastDecodedUri) {
+                    lastDecodedUri = loaded.background.uri
+                    decodeBackground(loaded.background.uri)
+                }
             }
         }
         // 自动保存：400ms 防抖
@@ -85,18 +118,80 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- 背景图（B-1 / B-2 / B-4 / B-5 / B-7） ----------
 
-    fun setBackgroundUri(uri: Uri?) {
-        val s = uri?.toString()
-        // 换图时重置变换参数
-        _doc.update {
-            it.copy(background = it.background.copy(uri = s, scale = 1f, rotation = 0f, offsetX = 0f, offsetY = 0f))
+    /**
+     * 导入背景图（B-1 相册选取 / B-2 文件导入）。
+     *
+     * 流程：复制所选图片到应用内部存储（解决 URI 授权过期导致重启后无法加载）
+     * → 解码 → 提交内部文件 URI 并重置变换。全程通过 [bgProgress] / [bgStage]
+     * 反馈进度，失败通过 [bgError] 提示；新导入会自动取消上一次导入。
+     */
+    fun importBackground(uri: Uri?) {
+        if (uri == null) return
+        bgJob?.cancel()
+        bgError = null
+        val app = getApplication<Application>()
+        bgJob = viewModelScope.launch {
+            bgLoading = true
+            bgProgress = 0f
+            var newFile: File? = null
+            try {
+                // 阶段 1：复制到内部存储（0%..70%）
+                bgStage = "正在复制图片…"
+                newFile = BitmapDecoder.copyToInternal(app, uri) { p ->
+                    bgProgress = p * 0.7f
+                } ?: error("无法读取所选图片")
+
+                // 阶段 2：解码（70%..100%）
+                bgStage = "正在解码图片…"
+                val bmp = BitmapDecoder.decode(app, Uri.fromFile(newFile), onProgress = { p ->
+                    bgProgress = 0.7f + p * 0.3f
+                })
+                if (bmp == null) {
+                    newFile.delete()
+                    error("图片格式不支持或文件损坏")
+                }
+                if (!isActive) return@launch
+
+                // 成功：提交内部文件 URI（授权永不过期），重置变换参数
+                val newUri = Uri.fromFile(newFile).toString()
+                val oldUri = _doc.value.background.uri
+                lastDecodedUri = newUri
+                _doc.update {
+                    it.copy(
+                        background = it.background.copy(
+                            uri = newUri, scale = 1f, rotation = 0f, offsetX = 0f, offsetY = 0f
+                        )
+                    )
+                }
+                bgBitmap = bmp
+                reClamp()
+                deleteStoredImage(oldUri) // 清理上一张背景文件（仅限本应用 images/ 目录）
+                bgLoading = false
+                bgProgress = 1f
+                bgStage = ""
+            } catch (e: CancellationException) {
+                newFile?.delete()
+                throw e
+            } catch (e: Exception) {
+                bgLoading = false
+                bgProgress = 0f
+                bgStage = ""
+                bgError = "图片导入失败：${e.message ?: "未知错误"}"
+            }
         }
-        decodeBackground(s)
     }
 
     fun removeBackground() {
+        bgJob?.cancel()
+        bgError = null
+        bgLoading = false
+        bgProgress = 0f
+        bgStage = ""
+        val oldUri = _doc.value.background.uri
         _doc.update { it.copy(background = it.background.copy(uri = null)) }
+        deleteStoredImage(oldUri)
         bgBitmap = null
+        lastDecodedUri = null
     }
 
     fun toggleLockAspect() {
@@ -126,16 +221,26 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 应用启动时加载持久化的背景（本地内部文件，解码快）；失败则清除失效引用（自动修复旧版遗留 URI） */
     private fun decodeBackground(uri: String?) {
         if (uri.isNullOrBlank()) {
             bgBitmap = null
             return
         }
-        viewModelScope.launch {
+        bgJob?.cancel()
+        bgJob = viewModelScope.launch {
             val app = getApplication<Application>()
-            val bmp = runCatching { Uri.parse(uri) }.getOrNull()?.let { BitmapDecoder.decode(app, it) }
+            val bmp = runCatching { Uri.parse(uri) }.getOrNull()
+                ?.let { BitmapDecoder.decode(app, it) }
+            if (!isActive) return@launch
             bgBitmap = bmp
             reClamp()
+            // 旧版本遗留的失效 URI（授权过期 / 文件被删）：解码失败则清除引用，避免一直显示空白背景
+            if (bmp == null && _doc.value.background.uri == uri) {
+                _doc.update { it.copy(background = it.background.copy(uri = null)) }
+                lastDecodedUri = null
+                deleteStoredImage(uri)
+            }
         }
     }
 
@@ -151,5 +256,19 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private fun clamp(bg: BackgroundState): BackgroundState {
         val bmp = bgBitmap ?: return bg
         return LayoutEngine.clampTransform(bg, bmp.width, bmp.height)
+    }
+
+    /** 仅删除本应用内部 images/ 目录下的背景文件（绝不影响用户相册等外部文件） */
+    private fun deleteStoredImage(uriString: String?) {
+        if (uriString.isNullOrBlank()) return
+        runCatching {
+            val u = Uri.parse(uriString)
+            if (u.scheme != "file") return@runCatching
+            val file = File(u.path ?: return@runCatching)
+            val imagesDir = File(getApplication<Application>().filesDir, "images")
+            if (file.parentFile?.absolutePath == imagesDir.absolutePath) {
+                file.delete()
+            }
+        }
     }
 }

@@ -10,8 +10,8 @@
 
 | 编号 | 功能点 | 状态 | 说明 |
 |------|--------|------|------|
-| B-1 | 从相册选取背景图 | ✅ | Photo Picker（`PickVisualMedia`） |
-| B-2 | 从文件系统导入背景图 | ✅ | SAF（`OpenDocument`），任意路径图片 |
+| B-1 | 从相册选取背景图 | ✅ | Photo Picker（`PickVisualMedia`），无相册选择器的设备自动回退文件导入 |
+| B-2 | 从文件系统导入背景图 | ✅ | SAF（`OpenDocument`），任意路径图片；导入时复制到应用内部存储，并显示读取进度条、失败提示 |
 | B-4 | 背景图缩放 | ✅ | 双指捏合缩放；「锁定比例 / 自由缩放」两种模式 |
 | B-5 | 背景图旋转 | ✅ | 双指旋转手势，绕画布中心旋转 |
 | B-6 | 背景图裁剪 | 🟡 | 以「变换式裁剪」实现：缩放 + 旋转 + 位移框定可见区域；锚点拖拽式裁剪界面暂未做（后续迭代） |
@@ -75,6 +75,22 @@ gradlew.bat assembleDebug
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
+### 构建产物（releases/）
+
+每次发布时将 APK 与源码包统一放到 `releases/` 目录：
+
+| 文件 | 说明 |
+|------|------|
+| `WordEditor-v0.1.0-debug.apk` | 可直接安装到安卓设备的安装包（12 MB） |
+| `WordEditor-v0.1.0-source.zip` | 项目源码压缩包（不含 build 缓存、.git、local.properties） |
+
+**APK 安装方式**：
+1. 把 `WordEditor-v0.1.0-debug.apk` 传到手机（微信/QQ/U盘均可）；
+2. 手机上点击 APK 文件，允许「未知来源应用安装」；
+3. 安装完成后打开「文字排版」即可使用。
+
+> 最低支持 Android 8.0（API 26）。当前为 Debug 签名包，可直接安装；正式发布需配置 Release 签名。
+
 ---
 
 ## 三、使用方法
@@ -94,7 +110,7 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 ### 2. 设置背景图
 
 1. 底部点击 **「背景」** 标签。
-2. 点击 **「从相册选取」** 或 **「文件导入」** 选择图片。
+2. 点击 **「从相册选取」** 或 **「文件导入」** 选择图片。选中后面板会显示**读取进度条**（复制图片 → 解码图片，实时百分比）；若读取失败会显示红色错误提示，可重新选择。
 3. 返回后在画布上操作：
    - **双指捏合**：缩放；
    - **双指旋转**：旋转；
@@ -135,7 +151,8 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 
 - **排版引擎** `LayoutEngine`：固定画布 1080×1440，背景图通过 Matrix 做「适配 + 缩放 + 旋转 + 平移」，文字用 `StaticLayout`（对齐 / 富文本 / 边距）渲染，编辑器预览与导出共用同一渲染路径。
 - **手势**：Compose `detectTransformGestures` 获取缩放 / 旋转 / 平移，屏幕坐标换算为画布坐标后写入状态。
-- **图片解码**：二次解码 + `inSampleSize` 防 OOM，并处理 EXIF 方向。
+- **图片解码**：二次解码 + `inSampleSize` 防 OOM（解码尺寸严格 ≤ 2048px），并处理 EXIF 方向。
+- **图片导入**：所选图片先复制到应用内部存储 `filesDir/images/`（解决内容 URI 授权过期导致重启后无法加载的问题），复制与解码全程按字节上报进度（进度条），失败给出明确错误提示，新导入自动取消上一次导入。
 - **导出**：离屏 Bitmap 渲染 → `MediaStore` 保存相册（API 29+ 免权限）→ `FileProvider` + `ACTION_SEND` 分享。
 - **持久化**：DataStore Preferences 自动保存（400ms 防抖）。
 
@@ -172,6 +189,8 @@ WordEditor/
 │   ├── export/Exporter.kt       # 保存相册 / 分享
 │   ├── viewmodel/EditorViewModel.kt
 │   └── ui/                      # 主界面 + 三个面板 + 组件
+├── releases/                    # 发布产物（APK + 源码包）
 ├── 需求.md                      # 原始需求与方案文档
+├── Git命令备忘录.md              # Git 常用命令速查
 └── gradle/                      # Version Catalog + wrapper
 ```

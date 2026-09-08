@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -36,16 +37,17 @@ import kotlin.math.roundToInt
  * 背景图面板（模块 1）：
  * B-1 相册选取（Photo Picker）、B-2 文件导入（SAF）、
  * B-4/B-5 变换说明与缩放模式、B-7 变换自动持久化（ViewModel）。
+ * 导入过程显示复制/解码进度条，失败时给出明确错误提示。
  */
 @Composable
 fun BackgroundPanel(doc: DocState, vm: EditorViewModel) {
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
-    ) { uri -> if (uri != null) vm.setBackgroundUri(uri) }
+    ) { uri -> if (uri != null) vm.importBackground(uri) }
 
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
-    ) { uri -> if (uri != null) vm.setBackgroundUri(uri) }
+    ) { uri -> if (uri != null) vm.importBackground(uri) }
 
     Column(
         modifier = Modifier
@@ -56,7 +58,14 @@ fun BackgroundPanel(doc: DocState, vm: EditorViewModel) {
         SectionLabel("选择背景图")
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(
-                onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onClick = {
+                    try {
+                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    } catch (e: Exception) {
+                        // 部分设备没有系统相册选择器（厂商 ROM / 无 Google 服务），回退到文件导入
+                        filePicker.launch(arrayOf("image/*"))
+                    }
+                },
                 modifier = Modifier.weight(1f)
             ) {
                 Text("从相册选取")
@@ -67,6 +76,40 @@ fun BackgroundPanel(doc: DocState, vm: EditorViewModel) {
             ) {
                 Text("文件导入")
             }
+        }
+
+        // 导入进度条（复制 0..70% → 解码 70..100%）；进度为 0 时显示不确定动画
+        if (vm.bgLoading) {
+            Column(modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                if (vm.bgProgress > 0f) {
+                    LinearProgressIndicator(
+                        progress = { vm.bgProgress },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                Text(
+                    text = buildString {
+                        append(vm.bgStage)
+                        if (vm.bgProgress > 0f) append("  ${(vm.bgProgress * 100).roundToInt()}%")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        }
+
+        // 导入失败提示
+        val bgError = vm.bgError
+        if (bgError != null) {
+            Text(
+                text = bgError,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 8.dp)
+            )
         }
 
         val bg = vm.bgBitmap
