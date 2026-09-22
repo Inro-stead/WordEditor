@@ -39,6 +39,8 @@ class SettingsRepository(private val context: Context) {
         val BG_OX = floatPreferencesKey("bg_offset_x")
         val BG_OY = floatPreferencesKey("bg_offset_y")
         val BG_LOCK = booleanPreferencesKey("bg_lock_aspect")
+        val MD_ENABLED = booleanPreferencesKey("md_enabled")
+        val FONT_FILE = stringPreferencesKey("font_file")
     }
 
     val docState: Flow<DocState> = context.dataStore.data.map { p ->
@@ -65,7 +67,9 @@ class SettingsRepository(private val context: Context) {
                 offsetX = p[Keys.BG_OX] ?: 0f,
                 offsetY = p[Keys.BG_OY] ?: 0f,
                 lockAspect = p[Keys.BG_LOCK] ?: true
-            )
+            ),
+            markdownEnabled = p[Keys.MD_ENABLED] ?: false,
+            fontFile = p[Keys.FONT_FILE]
         )
     }
 
@@ -89,6 +93,9 @@ class SettingsRepository(private val context: Context) {
             p[Keys.BG_OX] = doc.background.offsetX
             p[Keys.BG_OY] = doc.background.offsetY
             p[Keys.BG_LOCK] = doc.background.lockAspect
+            p[Keys.MD_ENABLED] = doc.markdownEnabled
+            val fontFile = doc.fontFile
+            if (fontFile != null) p[Keys.FONT_FILE] = fontFile else p.remove(Keys.FONT_FILE)
         }
     }
 }

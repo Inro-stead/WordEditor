@@ -1,6 +1,7 @@
 package com.wordeditor.app.viewmodel
 
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.runtime.getValue
@@ -12,13 +13,17 @@ import androidx.lifecycle.viewModelScope
 import com.wordeditor.app.data.AlignMode
 import com.wordeditor.app.data.BackgroundState
 import com.wordeditor.app.data.DocState
+import com.wordeditor.app.data.ExportFormat
 import com.wordeditor.app.data.Margins
 import com.wordeditor.app.data.MAX_CHARS
 import com.wordeditor.app.data.SettingsRepository
 import com.wordeditor.app.data.TextStyleState
 import com.wordeditor.app.engine.BitmapDecoder
+import com.wordeditor.app.engine.FontManager
 import com.wordeditor.app.engine.LayoutEngine
+import com.wordeditor.app.export.Exporter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +33,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 class EditorViewModel(app: Application) : AndroidViewModel(app) {
@@ -90,6 +96,52 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateText(text: String) {
         _doc.update { it.copy(text = text.take(MAX_CHARS)) }
+    }
+
+    // ---------- Markdown（T-2） ----------
+
+    fun setMarkdownEnabled(enabled: Boolean) {
+        _doc.update { it.copy(markdownEnabled = enabled) }
+    }
+
+    // ---------- 自定义字体（T-13） ----------
+
+    /** 是否正在导入字体 */
+    var fontLoading by mutableStateOf(false)
+        private set
+
+    /** 字体导入失败原因；无错误时为 null */
+    var fontError by mutableStateOf<String?>(null)
+        private set
+
+    /** 导入字体：复制到内部存储 + 校验 + 提交路径；失败通过 [fontError] 提示 */
+    fun importFont(uri: Uri?) {
+        if (uri == null) return
+        fontError = null
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            fontLoading = true
+            val result = FontManager.importFont(app, uri)
+            fontLoading = false
+            result.onSuccess { file ->
+                val old = _doc.value.fontFile
+                if (old != null && old != file.absolutePath) {
+                    FontManager.removeFontFile(app, old)
+                }
+                _doc.update { it.copy(fontFile = file.absolutePath) }
+            }.onFailure { e ->
+                fontError = e.message ?: "字体导入失败"
+            }
+        }
+    }
+
+    /** 移除自定义字体（删除内部文件 + 清缓存） */
+    fun removeFont() {
+        val app = getApplication<Application>()
+        val old = _doc.value.fontFile
+        _doc.update { it.copy(fontFile = null) }
+        FontManager.removeFontFile(app, old)
+        fontError = null
     }
 
     // ---------- 样式（T-5 / T-7 / T-8 / T-9） ----------
@@ -268,6 +320,84 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val imagesDir = File(getApplication<Application>().filesDir, "images")
             if (file.parentFile?.absolutePath == imagesDir.absolutePath) {
                 file.delete()
+            }
+        }
+    }
+
+    // ---------- 导出（O-1 / O-2 / O-4 / O-5） ----------
+
+    /** 是否正在导出（单图或长图） */
+    var exporting by mutableStateOf(false)
+        private set
+
+    /** 导出进度 0..1（长图分块渲染时按块更新；单图无中间进度） */
+    var exportProgress by mutableFloatStateOf(0f)
+        private set
+
+    /** 导出阶段文案（"正在渲染长图…" 等） */
+    var exportStage by mutableStateOf("")
+        private set
+
+    private var exportJob: Job? = null
+
+    /**
+     * 保存到相册（O-5）：单图（PNG/JPG，O-1）或长图（PNG，O-2，带进度 O-4）。
+     * @param onResult 主线程结果回调：true 成功 / false 失败
+     */
+    fun exportToGallery(context: Context, format: ExportFormat, long: Boolean, onResult: (Boolean) -> Unit) {
+        if (exporting) return
+        exportJob = viewModelScope.launch {
+            exporting = true
+            exportProgress = 0f
+            try {
+                val ok = if (long) {
+                    exportStage = "正在渲染长图…"
+                    val uri = Exporter.saveLongPngToGallery(context, doc.value, bgBitmap) { p -> exportProgress = p }
+                    exportStage = ""
+                    uri != null
+                } else {
+                    exportStage = "正在导出…"
+                    val bitmap = withContext(Dispatchers.Default) { Exporter.render(doc.value, bgBitmap) }
+                    exportStage = ""
+                    Exporter.saveToGallery(context, bitmap, format) != null
+                }
+                onResult(ok)
+            } catch (e: Exception) {
+                onResult(false)
+            } finally {
+                exporting = false
+                exportStage = ""
+            }
+        }
+    }
+
+    /**
+     * 系统分享（O-5）：单图或长图。
+     * @param onResult 主线程结果回调：true 已调起分享 / false 失败
+     */
+    fun exportShare(context: Context, format: ExportFormat, long: Boolean, onResult: (Boolean) -> Unit = {}) {
+        if (exporting) return
+        exportJob = viewModelScope.launch {
+            exporting = true
+            exportProgress = 0f
+            try {
+                if (long) {
+                    exportStage = "正在渲染长图…"
+                    val ok = Exporter.shareLongPng(context, doc.value, bgBitmap) { p -> exportProgress = p }
+                    exportStage = ""
+                    onResult(ok)
+                } else {
+                    exportStage = "正在导出…"
+                    val bitmap = withContext(Dispatchers.Default) { Exporter.render(doc.value, bgBitmap) }
+                    exportStage = ""
+                    Exporter.share(context, bitmap)
+                    onResult(true)
+                }
+            } catch (e: Exception) {
+                onResult(false)
+            } finally {
+                exporting = false
+                exportStage = ""
             }
         }
     }

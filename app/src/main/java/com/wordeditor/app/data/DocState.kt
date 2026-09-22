@@ -57,7 +57,11 @@ data class DocState(
     val text: String = SAMPLE_TEXT,
     val style: TextStyleState = TextStyleState(),
     val margins: Margins = Margins(),
-    val background: BackgroundState = BackgroundState()
+    val background: BackgroundState = BackgroundState(),
+    /** T-2 Markdown 语法解析开关（关闭时按纯文本渲染，保持 P0 行为） */
+    val markdownEnabled: Boolean = false,
+    /** T-13 自定义字体文件路径（应用内部 filesDir/fonts/，ttf/otf） */
+    val fontFile: String? = null
 )
 
 const val MAX_CHARS = 5000 // T-14 字数上限

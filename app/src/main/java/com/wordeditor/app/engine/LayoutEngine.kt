@@ -19,6 +19,11 @@ import com.wordeditor.app.data.DocState
  *
  * 画布规格：1080 x 1440（3:4 竖版，1x 导出分辨率）
  * 字号换算：canvas 按密度 3x 定义，1sp = 3 canvas px。
+ *
+ * P1 扩展：
+ * - T-2 Markdown：文字渲染源为 CharSequence（Markdown 开关时经 MarkdownParser 转为 Spanned 富文本）
+ * - T-13 自定义字体：TextPaint 优先使用 FontManager 加载的内部字体
+ * - O-2 长图导出：[renderTile] 分块渲染（峰值内存可控），背景仅在画布区显示，延伸区域白底承接文字
  */
 object LayoutEngine {
 
@@ -28,6 +33,9 @@ object LayoutEngine {
 
     /** 编辑器预览允许的最大动态高度（超出按画布裁剪，长图导出为 P1） */
     const val MAX_PREVIEW_H = 3600
+
+    /** 长图分块渲染的单块最大高度（峰值内存 ≈1080×4096×4 ≈ 18MB） */
+    const val LONG_TILE_H = 4096
 
     data class RenderResult(val bitmap: Bitmap, val textHeight: Int)
 
@@ -50,16 +58,26 @@ object LayoutEngine {
         return RenderResult(bitmap, textH)
     }
 
+    /**
+     * 构建文字布局。
+     * - Markdown 开关开启时，文本经 [MarkdownParser] 解析为 Spanned 富文本（标题/粗斜体/列表/引用/代码块/链接）
+     * - 自定义字体开启时（[DocState.fontFile]），TextPaint 使用 [FontManager] 加载的字体
+     */
     fun buildLayout(doc: DocState): StaticLayout {
         val width = (CANVAS_W - doc.margins.left - doc.margins.right).coerceAtLeast(1)
+        val text: CharSequence = if (doc.markdownEnabled) {
+            MarkdownParser.parse(doc.text, doc.style.fontSizeSp * SP_TO_PX)
+        } else {
+            doc.text
+        }
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = doc.style.color.toInt()
             textSize = doc.style.fontSizeSp * SP_TO_PX
-            typeface = Typeface.create(Typeface.DEFAULT, typefaceStyle(doc))
+            typeface = typefaceFor(doc)
             isUnderlineText = doc.style.underline
         }
         return StaticLayout.Builder
-            .obtain(doc.text, 0, doc.text.length, paint, width)
+            .obtain(text, 0, text.length, paint, width)
             .setAlignment(
                 when (doc.style.align) {
                     AlignMode.LEFT -> Layout.Alignment.ALIGN_NORMAL
@@ -73,15 +91,19 @@ object LayoutEngine {
             .build()
     }
 
-    private fun typefaceStyle(doc: DocState): Int = when {
-        doc.style.bold && doc.style.italic -> Typeface.BOLD_ITALIC
-        doc.style.bold -> Typeface.BOLD
-        doc.style.italic -> Typeface.ITALIC
-        else -> Typeface.NORMAL
+    private fun typefaceFor(doc: DocState): Typeface {
+        val custom = FontManager.typefaceFor(doc.fontFile)
+        val style = when {
+            doc.style.bold && doc.style.italic -> Typeface.BOLD_ITALIC
+            doc.style.bold -> Typeface.BOLD
+            doc.style.italic -> Typeface.ITALIC
+            else -> Typeface.NORMAL
+        }
+        return if (custom != null) Typeface.create(custom, style) else Typeface.create(Typeface.DEFAULT, style)
     }
 
     fun draw(canvas: Canvas, doc: DocState, bg: Bitmap?, layout: StaticLayout) {
-        drawBackground(canvas, doc, bg)
+        drawBackgroundRegion(canvas, doc, bg, 0, CANVAS_H)
         canvas.save()
         // 文字限定在画布区域内（T-4）
         canvas.clipRect(0, 0, CANVAS_W, CANVAS_H)
@@ -90,7 +112,30 @@ object LayoutEngine {
         canvas.restore()
     }
 
-    fun drawBackground(canvas: Canvas, doc: DocState, bg: Bitmap?) {
+    /** 长图总高度：文字内容全部渲染（至少一屏） */
+    fun totalTextHeight(doc: DocState, layout: StaticLayout): Int =
+        doc.margins.top + layout.height + doc.margins.bottom
+
+    /**
+     * 分块渲染长图（O-2）：渲染 yOffset 起的 height 像素区域。
+     * 背景仅在画布区（0..CANVAS_H）内绘制；延伸区域为白底，承接超出画布的文字。
+     * 单块 Bitmap 峰值内存 ≈ CANVAS_W × LONG_TILE_H × 4。
+     */
+    fun renderTile(doc: DocState, bg: Bitmap?, layout: StaticLayout, yOffset: Int, height: Int): Bitmap {
+        val bitmap = Bitmap.createBitmap(CANVAS_W, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawBackgroundRegion(canvas, doc, bg, yOffset, height)
+        canvas.save()
+        canvas.clipRect(0f, 0f, CANVAS_W.toFloat(), height.toFloat())
+        canvas.translate(0f, -yOffset.toFloat())
+        canvas.translate(doc.margins.left.toFloat(), doc.margins.top.toFloat())
+        layout.draw(canvas)
+        canvas.restore()
+        return bitmap
+    }
+
+    /** 背景绘制（设备空间）：白底铺满整块，背景图仅绘制在「块区域 ∩ 第一屏」内 */
+    private fun drawBackgroundRegion(canvas: Canvas, doc: DocState, bg: Bitmap?, yOffset: Int, height: Int) {
         canvas.drawColor(Color.WHITE)
         if (bg == null) return
         val bs = doc.background
@@ -108,9 +153,12 @@ object LayoutEngine {
 
         val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
         canvas.save()
-        // 背景仅覆盖画布区域（预览超出部分为白底）
-        canvas.clipRect(0, 0, CANVAS_W, CANVAS_H)
-        canvas.drawBitmap(bg, matrix, paint)
+        val clipTop = maxOf(0, yOffset)
+        val clipBottom = minOf(CANVAS_H, yOffset + height)
+        if (clipBottom > clipTop) {
+            canvas.clipRect(0f, clipTop.toFloat(), CANVAS_W.toFloat(), clipBottom.toFloat())
+            canvas.drawBitmap(bg, matrix, paint)
+        }
         canvas.restore()
     }
 

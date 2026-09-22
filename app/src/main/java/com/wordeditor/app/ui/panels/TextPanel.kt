@@ -1,6 +1,8 @@
 package com.wordeditor.app.ui.panels
 
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,7 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -20,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -36,6 +41,13 @@ import com.wordeditor.app.ui.components.Segmented
 import com.wordeditor.app.viewmodel.EditorViewModel
 import kotlin.math.roundToInt
 
+/** 字体导入支持的 MIME（SAF 过滤；部分文件管理器将 ttf/otf 报为 octet-stream） */
+private val FONT_MIME = arrayOf(
+    "font/ttf", "font/otf",
+    "application/x-font-ttf", "application/vnd.ms-opentype",
+    "application/octet-stream"
+)
+
 /**
  * 文字面板（模块 2）：
  * 文本内容编辑（T-1 剪贴板 / T-3 系统 IME / T-14 字数限制）、
@@ -46,6 +58,11 @@ import kotlin.math.roundToInt
 fun TextPanel(doc: DocState, vm: EditorViewModel) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+
+    // 字体导入（T-13，SAF 选 ttf / otf）
+    val fontPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) vm.importFont(uri) }
 
     // 编辑区内容（本地持有光标状态，仅由用户输入或初始加载更新）
     var textValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
@@ -144,6 +161,59 @@ fun TextPanel(doc: DocState, vm: EditorViewModel) {
             StyleToggle("U", doc.style.underline, vm::setUnderline, Modifier.weight(1f))
         }
         ColorPicker(selected = doc.style.color, onSelect = vm::setColor)
+
+        SectionLabel("Markdown 语法")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Markdown 解析", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = "开启后支持标题、粗体、斜体、列表、引用、代码块、链接等语法",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                )
+            }
+            Switch(
+                checked = doc.markdownEnabled,
+                onCheckedChange = vm::setMarkdownEnabled
+            )
+        }
+
+        SectionLabel("字体")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = { fontPicker.launch(FONT_MIME) },
+                enabled = !vm.fontLoading,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(if (vm.fontLoading) "导入中…" else "导入字体（ttf / otf）")
+            }
+            if (doc.fontFile != null) {
+                TextButton(onClick = vm::removeFont) {
+                    Text("移除字体")
+                }
+            }
+        }
+        if (doc.fontFile != null) {
+            Text(
+                text = "已应用：${doc.fontFile.substringAfterLast('/')}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+            )
+        }
+        val fontError = vm.fontError
+        if (fontError != null) {
+            Text(
+                text = fontError,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
 
         SectionLabel("边距")
         LabeledSlider(
