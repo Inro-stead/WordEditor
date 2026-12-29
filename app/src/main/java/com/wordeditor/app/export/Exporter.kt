@@ -123,7 +123,7 @@ object Exporter {
             }
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: return@runCatching null
-            val ok = resolver.openOutputStream(uri)?.let { os ->
+            val ok = resolver.openOutputStream(uri)?.use { os ->
                 os.write(png)
                 true
             } ?: false
@@ -156,27 +156,39 @@ object Exporter {
             }
             val chooser = Intent.createChooser(intent, "分享长图")
             if (context !is android.app.Activity) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(chooser)
+            withContext(Dispatchers.Main) {
+                context.startActivity(chooser)
+            }
             true
         }.getOrElse { false }
     }
 
     /** 通过系统分享面板分享图片（O-5） */
-    fun share(context: Context, bitmap: Bitmap) {
-        val dir = File(context.cacheDir, "share")
-        dir.mkdirs()
-        val file = File(dir, fileName(ExportFormat.PNG))
-        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    suspend fun share(context: Context, bitmap: Bitmap, format: ExportFormat = ExportFormat.PNG) {
+        val file = withContext(Dispatchers.IO) {
+            val dir = File(context.cacheDir, "share").apply { mkdirs() }
+            val target = File(dir, "WordEditor_share.${format.ext}")
+            target.outputStream().use {
+                bitmap.compress(
+                    if (format == ExportFormat.PNG) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,
+                    95,
+                    it
+                )
+            }
+            target
+        }
 
         val uri: Uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
-            type = ExportFormat.PNG.mime
+            type = format.mime
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(intent, "分享图片")
         if (context !is android.app.Activity) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(chooser)
+        withContext(Dispatchers.Main) {
+            context.startActivity(chooser)
+        }
     }
 
     private fun fileName(format: ExportFormat): String {

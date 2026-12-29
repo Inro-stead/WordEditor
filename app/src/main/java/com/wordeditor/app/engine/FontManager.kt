@@ -28,9 +28,13 @@ object FontManager {
     /** 按内部文件路径加载字体（带缓存）；路径为空或加载失败返回 null（回落默认字体） */
     fun typefaceFor(filePath: String?): Typeface? {
         if (filePath.isNullOrBlank()) return null
-        cache[filePath]?.let { return it }
+        synchronized(cache) {
+            cache[filePath]?.let { return it }
+        }
         val tf = runCatching { Typeface.createFromFile(filePath) }.getOrNull() ?: return null
-        cache[filePath] = tf
+        synchronized(cache) {
+            cache[filePath] = tf
+        }
         return tf
     }
 
@@ -63,7 +67,9 @@ object FontManager {
                 target.delete()
                 error("字体加载失败，请更换文件重试")
             }
-            cache[target.absolutePath] = tf
+            synchronized(cache) {
+                cache[target.absolutePath] = tf
+            }
             target
         }
     }
@@ -71,7 +77,9 @@ object FontManager {
     /** 移除自定义字体（删除内部文件 + 清缓存） */
     fun removeFontFile(context: Context, filePath: String?) {
         if (filePath.isNullOrBlank()) return
-        cache.remove(filePath)
+        synchronized(cache) {
+            cache.remove(filePath)
+        }
         runCatching {
             val file = File(filePath)
             val fontsDir = File(context.filesDir, "fonts")

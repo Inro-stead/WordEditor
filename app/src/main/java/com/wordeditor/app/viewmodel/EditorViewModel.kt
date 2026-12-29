@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -72,20 +74,16 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private var lastDecodedUri: String? = null
 
     init {
-        // 加载持久化状态（B-7）；仅在 URI 发生变化时才解码，
-        // 避免每次自动保存回流（400ms 防抖）都重复解码整张背景图
+        // 启动时仅读取一次持久化状态（B-7），随后再开启 400ms 防抖自动保存，
+        // 避免 DataStore 回流覆盖正在编辑的内容或冷启动时用默认值覆盖旧数据
         viewModelScope.launch {
-            repo.docState.collect { loaded ->
-                _doc.value = loaded
-                if (loaded.background.uri != lastDecodedUri) {
-                    lastDecodedUri = loaded.background.uri
-                    decodeBackground(loaded.background.uri)
-                }
+            val loaded = repo.docState.first()
+            _doc.value = loaded
+            if (loaded.background.uri != lastDecodedUri) {
+                lastDecodedUri = loaded.background.uri
+                decodeBackground(loaded.background.uri)
             }
-        }
-        // 自动保存：400ms 防抖
-        viewModelScope.launch {
-            _doc.collectLatest { doc ->
+            _doc.drop(1).collectLatest { doc ->
                 delay(400)
                 repo.save(doc)
             }
@@ -390,7 +388,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     exportStage = "正在导出…"
                     val bitmap = withContext(Dispatchers.Default) { Exporter.render(doc.value, bgBitmap) }
                     exportStage = ""
-                    Exporter.share(context, bitmap)
+                    Exporter.share(context, bitmap, format)
                     onResult(true)
                 }
             } catch (e: Exception) {

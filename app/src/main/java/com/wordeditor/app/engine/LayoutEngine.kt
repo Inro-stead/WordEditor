@@ -105,8 +105,8 @@ object LayoutEngine {
     fun draw(canvas: Canvas, doc: DocState, bg: Bitmap?, layout: StaticLayout) {
         drawBackgroundRegion(canvas, doc, bg, 0, CANVAS_H)
         canvas.save()
-        // 文字限定在画布区域内（T-4）
-        canvas.clipRect(0, 0, CANVAS_W, CANVAS_H)
+        // 单图导出时 canvas.height == CANVAS_H；动态预览时随内容延伸，允许滚动查看溢出文字
+        canvas.clipRect(0, 0, CANVAS_W, canvas.height)
         canvas.translate(doc.margins.left.toFloat(), doc.margins.top.toFloat())
         layout.draw(canvas)
         canvas.restore()
